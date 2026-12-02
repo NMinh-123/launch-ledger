@@ -28,7 +28,7 @@ write the same bytes.
 | `main.ts` | Entry point: fits the model, ranks, writes `board.json`, `data.js`, copies the page and screenshots, writes `dossier.json`. |
 | `lib/model.ts` | Universe split, set-aside rules, comparable set, the robust regression, valuation drivers, peers. |
 | `lib/stats.ts` | Huber/ridge regression by IRLS, Gaussian elimination, robust spread. |
-| `lib/farm.ts` | Farm plans from category, chain list, fee tier and age. |
+| `lib/farm.ts` | Farm plans from category, chain list, fee tier, size, age, 7-day momentum and flags. |
 | `dashboard/` | The static page (`index.html`, `app.css`, `app.js`), reads `../data.js`. |
 | `vendor/makefun-board.ts` | make.fun's dossier library, vendored unchanged from the kit. |
 
@@ -37,10 +37,11 @@ write the same bytes.
 `implied value = TVL x mcap/TVL multiple`. The multiple comes from a Huber-weighted ridge regression of
 `ln(mcap / TVL)` on size, time on record and a shrunk category effect, fitted on the snapshot's
 protocols whose token trades (each market cap set against the summed TVL of every product sharing its
-ticker). Seven-day growth relative to the market's median week, and three stated haircuts (fresh TVL,
-pass-through curator TVL, a brand shared with a token-recording protocol or its own chain), adjust it.
-Every comparable is re-predicted with itself held out; the spread of those misses is the 80% band shown
-on every row. No protocol name appears anywhere in the code.
+ticker; undated records, DefiLlama's oldest, are imputed the 90th-percentile age). Seven-day growth
+relative to the market's median week and stated haircuts (fresh TVL, pass-through curator TVL, a brand
+shared with a token-recording protocol or its own chain, a product that is or issues a stablecoin) adjust
+it. Every comparable is re-predicted with itself held out; the spread of those misses sets the 80% band,
+widened per row by its leverage and by each haircut it relies on. No protocol name appears in the code.
 
 ## Honesty notes
 

@@ -15,7 +15,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARCHETYPE_NAMES, ASSUMPTIONS, archetype, familyOf, fitModel, peersOf, recordsToken, setAsideReason, tokenFamilies, value } from './lib/model.ts';
+import { ARCHETYPE_NAMES, ASSUMPTIONS, archetype, brandWord, familyOf, fitModel, peersOf, recordsToken, setAsideReason, tokenFamilies, value } from './lib/model.ts';
 import type { Snapshot, SnapshotProtocol, Valuation } from './lib/model.ts';
 import { farmPlan, stepString } from './lib/farm.ts';
 import type { Plan } from './lib/farm.ts';
@@ -64,18 +64,35 @@ for (const p of snap.protocols) {
   if (p.tvl_usd < ASSUMPTIONS.early_min_tvl_usd && !watch.has(p.slug)) continue;
   const family = familyOf(p, families);
   const v = value(p, fit, snap.as_of, family);
-  candidates.push({ p, v, plan: farmPlan(p, v), family });
+  candidates.push({ p, v, plan: farmPlan(p, v, family), family });
 }
 // The watchlist is the floor: a slug that records a token by our reading still gets a row.
 for (const slug of snap.watchlist) {
   const p = bySlug.get(slug);
   if (p === undefined) fail(`watchlist slug ${slug} is not in protocols`);
   if (!candidates.some((c) => c.p.slug === slug)) {
-    const v = value(p, fit, snap.as_of, familyOf(p, families));
-    candidates.push({ p, v, plan: farmPlan(p, v), family: familyOf(p, families) });
+    const family = familyOf(p, families);
+    const v = value(p, fit, snap.as_of, family);
+    candidates.push({ p, v, plan: farmPlan(p, v, family), family });
   }
 }
 candidates.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : 1));
+// Sibling products: candidates sharing a brand word would most likely share one token, so each row names
+// the others and the brand's combined value (no haircut: each row is that product's share).
+const brands = new Map<string, Scored[]>();
+for (const c of candidates) {
+  const w = brandWord(c.p.name);
+  if (w !== null) brands.set(w, [...(brands.get(w) ?? []), c]);
+}
+const siblings = new Map<string, { names: string[]; total: number }>();
+for (const group of brands.values()) {
+  if (group.length < 2) continue;
+  const total = group.reduce((t, c) => t + c.v.implied, 0);
+  for (const c of group) {
+    siblings.set(c.p.slug, { names: group.filter((o) => o !== c).map((o) => o.p.name), total });
+    c.v.flags.push('sibling');
+  }
+}
 // Ranks must never tie upward: nudge exact ties down by a dollar so the order is strict and stable.
 for (let i = 1; i < candidates.length; i++) {
   if (candidates[i]!.v.implied >= candidates[i - 1]!.v.implied) candidates[i]!.v.implied = candidates[i - 1]!.v.implied - 1;
@@ -102,6 +119,8 @@ const rows = candidates.map((c, i) => ({
   age_days: c.v.age_days,
   flags: c.v.flags,
   shares_brand_with: c.family,
+  sibling_products: siblings.get(c.p.slug)?.names ?? [],
+  implied_band_multiple: c.v.band_x,
   drivers: c.v.drivers.map((d) => ({ driver: d.label, multiplier: d.mult, why: d.why })),
   farm: { chain: c.plan.chain, capital_usd: c.plan.capital_usd, gas_total_usd_est: c.plan.gas_total_usd, hold_days: c.plan.hold_days, hands_on_minutes: c.plan.hands_on_minutes },
   farm_steps: c.plan.steps.map(stepString),
@@ -121,7 +140,7 @@ const modelCard = {
   band_multiple: round(Math.exp(ASSUMPTIONS.band_z * fit.sigma), 2),
   loo_median_miss_multiple: round(Math.exp(fit.loo_median_abs_log), 2),
   loo_coverage: fit.loo_coverage,
-  centre: { tvl_usd: Math.round(Math.exp(fit.centre.lnT)), age_years: round(Math.expm1(fit.centre.lnAge), 2), market_change_7d: fit.centre.marketG },
+  centre: { tvl_usd: Math.round(Math.exp(fit.centre.lnT)), age_years: round(Math.expm1(fit.centre.lnAge), 2), market_change_7d: fit.centre.marketG, unk_years: fit.centre.unkYears },
   base_ratio: round(Math.exp(fit.beta[0]!), 4),
   size_elasticity: round(1 + fit.beta[1]!, 3),
   age_beta: fit.beta[2],
@@ -165,6 +184,8 @@ const page = {
     x: c.v.ratio,
     f: c.v.flags,
     fam: c.family,
+    bx: c.v.band_x,
+    sib: siblings.get(c.p.slug) ?? null,
     dr: c.v.drivers.map((d) => [d.label, d.mult, d.why]),
     pe: peersOf(c.p, fit).map((q) => [q.name, q.category, q.tvl_usd, q.mcap_usd, q.ratio]),
     pl: {
@@ -203,8 +224,9 @@ function copyDir(from: string, to: string): string[] {
 }
 const dash = copyDir(join(here, 'dashboard'), join(out, 'dashboard'));
 // Ship the valuation code beside the page as plain text, so a reader of the page (and of the dossier)
-// sees the functions behind every number: fitModel, value, setAsideReason, familyOf, fitRobust.
-for (const [src, name] of [['lib/model.ts', 'src-model.ts.txt'], ['lib/stats.ts', 'src-stats.ts.txt']] as const) {
+// sees the functions behind every number: fitModel, value, setAsideReason, familyOf, dollarRole.
+// (lib/stats.ts, the generic Huber/ridge solver, stays out to keep the dossier's source under 64 KB.)
+for (const [src, name] of [['lib/model.ts', 'src-model.ts.txt']] as const) {
   copyFileSync(join(here, src), join(out, 'dashboard', name));
   dash.push(name);
 }

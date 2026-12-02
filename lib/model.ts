@@ -10,7 +10,7 @@
 //    held out, and those held-out misses set the uncertainty band.
 // 4. Price every pre-token protocol with the same equation, then apply three stated haircuts.
 
-import { clamp, dot, fitRobust, median, quantile, robustSigma, round } from './stats.ts';
+import { clamp, dot, fitRobust, median, precisionInverse, quantile, robustSigma, round } from './stats.ts';
 
 export interface SnapshotProtocol {
   slug: string;
@@ -49,10 +49,12 @@ export const ASSUMPTIONS = {
   fresh_days: 90,
   fresh_haircut: 0.75,
   family_haircut: 0.35,
+  own_dollar_haircut: 0.35,
+  dollar_issuer_haircut: 0.6,
   passthrough_haircut: 0.7,
   passthrough_categories: ['Risk Curators', 'Onchain Capital Allocator'],
-  unknown_age_years: 1,
   band_z: 1.2816,
+  assumption_sd: 0.35,
   airdrop_share: 0.075,
   early_min_tvl_usd: 5_000_000,
 };
@@ -70,7 +72,7 @@ const VERSIONED = /(\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)|[a-z]V\d+)$/;
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
 const EXCHANGE_PREFIX = /^(binance|coinbase|bybit|kraken|bitget|okx|bitfinex|gemini)\b/i;
 /** Generic first words that say nothing about a brand, so they never make two protocols one family. */
-const GENERIC_WORDS = new Set(['the', 'pool', 'pools', 'finance', 'protocol', 'money', 'capital', 'network', 'bridge', 'swap', 'liquid', 'yield', 'vault', 'vaults', 'labs', 'staked', 'wrapped', 'staking', 'lending', 'stable', 'token', 'earn', 'chain', 'super', 'smart', 'open', 'meta']);
+const GENERIC_WORDS = new Set(['the', 'pool', 'pools', 'finance', 'protocol', 'money', 'capital', 'network', 'bridge', 'swap', 'liquid', 'yield', 'vault', 'vaults', 'labs', 'staked', 'wrapped', 'staking', 'lending', 'stable', 'token', 'earn', 'chain', 'super', 'smart', 'open', 'meta', 'project']);
 
 /** Category -> archetype, by the words in DefiLlama's category; the order decides overlaps. */
 const ARCHETYPES: Array<[string, RegExp]> = [
@@ -112,13 +114,34 @@ function firstWord(name: string): string {
   return name.toLowerCase().split(/[\s\-.:_/()]+/).find((w) => w.length > 0) ?? '';
 }
 
+/** A word that reads as a dollar ticker: USDD, USDCx, thUSD, avUSD, YUSD. */
+const DOLLAR_TICKER = /^[a-z]{0,5}usd[a-z0-9+]{0,3}$/i;
+
+/**
+ * 'own' when the whole name is a dollar ticker (the protocol is its own stablecoin, a token that already
+ * trades), 'issuer' when the name carries one or the category wraps a stablecoin, else null.
+ */
+export function dollarRole(p: SnapshotProtocol): 'own' | 'issuer' | null {
+  const words = p.name.split(/\s+/);
+  if (words.length === 1 && DOLLAR_TICKER.test(words[0]!)) return 'own';
+  if (words.some((w) => DOLLAR_TICKER.test(w)) || /stablecoin (wrapper|issuer)|algo-stable/i.test(p.category ?? '')) return 'issuer';
+  return null;
+}
+
 /** Why a pre-token protocol is not a launch of its own, or null when it is a candidate. */
 export function setAsideReason(p: SnapshotProtocol): string | null {
   if (p.category !== null && SET_ASIDE_CATEGORIES[p.category] !== undefined) return SET_ASIDE_CATEGORIES[p.category]!;
   if (VERSIONED.test(p.name)) return 'versioned name: a release of another protocol';
   if (WRAPPED_WORD.test(p.name)) return 'wrapped or staked product in its name';
   if (EXCHANGE_PREFIX.test(p.name)) return "an exchange's product";
+  if (dollarRole(p) === 'own') return 'its own stablecoin: the product is a dollar token that already trades';
   return null;
+}
+
+/** A protocol's brand word (its first name word, when long and specific enough), or null. */
+export function brandWord(name: string): string | null {
+  const w = firstWord(name);
+  return w.length < 4 || GENERIC_WORDS.has(w) ? null : w;
 }
 
 /** The token-recorded protocol whose brand a pre-token protocol shares, if any. */
@@ -148,11 +171,13 @@ export interface Centre {
   lnT: number;
   lnAge: number;
   marketG: number;
+  /** Age imputed when DefiLlama gives no listing date: such records are its oldest, so the 90th percentile of known ages. */
+  unkYears: number;
 }
 
 function features(p: SnapshotProtocol, asOf: string, c: Centre): Features {
   const days = ageDays(asOf, p.listed_at);
-  const years = days === null ? ASSUMPTIONS.unknown_age_years : days / 365.25;
+  const years = days === null ? c.unkYears : days / 365.25;
   const rawG = p.change_7d === null ? c.marketG : p.change_7d;
   return {
     lnT: Math.log(p.tvl_usd) - c.lnT,
@@ -188,6 +213,8 @@ export interface Comparable {
 }
 
 export interface ModelFit {
+  /** Inverse precision of the final fit: a row's leverage x'Vx widens its own band when it sits far from the comparables. */
+  V: number[][];
   centre: Centre;
   beta: number[];
   sigma: number;
@@ -226,8 +253,8 @@ export function fitModel(snapshot: Snapshot): ModelFit {
       };
     });
   const allG = snapshot.protocols.filter((p) => p.change_7d !== null).map((p) => p.change_7d!);
-  const ageYears = comps.map((p) => ageDays(asOf, p.listed_at)).filter((d): d is number => d !== null).map((d) => Math.log1p(d / 365.25));
-  const centre: Centre = { lnT: median(comps.map((p) => Math.log(p.tvl_usd))), lnAge: median(ageYears), marketG: round(median(allG), 4) };
+  const known = comps.map((p) => ageDays(asOf, p.listed_at)).filter((d): d is number => d !== null).map((d) => d / 365.25);
+  const centre: Centre = { lnT: median(comps.map((p) => Math.log(p.tvl_usd))), lnAge: median(known.map(Math.log1p)), marketG: round(median(allG), 4), unkYears: round(quantile(known, 0.9), 2) };
   const F = comps.map((p) => features(p, asOf, centre));
   const X = F.map(designRow);
   const y = comps.map((p) => Math.log(p.mcap_usd! / p.tvl_usd));
@@ -270,6 +297,7 @@ export function fitModel(snapshot: Snapshot): ModelFit {
   return {
     centre,
     beta: fit.beta.map((v) => round(v, 6)),
+    V: precisionInverse(X, fit.weights, pen),
     sigma: round(sigma, 4),
     n: comps.length,
     r2: round(1 - ssRes / ssTot, 4),
@@ -282,6 +310,7 @@ export function fitModel(snapshot: Snapshot): ModelFit {
 
 export interface Valuation {
   implied: number;
+  band_x: number;
   low: number;
   high: number;
   ratio: number;
@@ -303,7 +332,7 @@ export function value(p: SnapshotProtocol, fit: ModelFit, asOf: string, family: 
   const days = ageDays(asOf, p.listed_at);
   const drivers: Valuation['drivers'] = [
     { key: 'size', label: 'Size', mult: Math.exp(b[1]! * f.lnT), why: `TVL is ${fmtX(Math.exp(f.lnT))} the comparables' median` },
-    { key: 'age', label: 'Time with no token', mult: Math.exp(b[2]! * f.lnAge), why: days === null ? 'no listing date on record: 1 year assumed' : `${days} days on record with no token` },
+    { key: 'age', label: 'Time with no token', mult: Math.exp(b[2]! * f.lnAge), why: days === null ? `no listing date on record: ${fit.centre.unkYears} years assumed (undated records are DefiLlama's oldest)` : `${days} days on record with no token` },
     { key: 'category', label: 'Category', mult: Math.exp(b[archIdx]!), why: `${f.arch}, from ${fit.archetype_counts[f.arch] ?? 0} trading comparables, shrunk to the mean` },
   ];
   drivers.push({ key: 'growth', label: '7-day momentum', mult: growthMult, why: `${signed(f.g * 100)} pts vs the market's ${signed(fit.centre.marketG)}% week; half of it assumed to persist` });
@@ -320,17 +349,29 @@ export function value(p: SnapshotProtocol, fit: ModelFit, asOf: string, family: 
     drivers.push({ key: 'family', label: 'Shares a brand', mult: A.family_haircut, why: family.startsWith('the ') ? `named after the chain it runs on: value may accrue to ${family}` : `shares its name with ${family}, which records a token: value may accrue to that token` });
     flags.push('family');
   }
+  const dollar = dollarRole(p);
+  if (dollar !== null) {
+    const own = dollar === 'own';
+    drivers.push({ key: 'dollar', label: 'Dollar product', mult: own ? A.own_dollar_haircut : A.dollar_issuer_haircut, why: own ? 'the name is a stablecoin ticker: the product already trades as a dollar token, and a separate token is not implied' : 'issues or wraps a stablecoin: part of the value is captured by a dollar token that already trades' });
+    flags.push(own ? 'own-dollar' : 'dollar');
+  }
   if (days === null) flags.push('age-unknown');
   let ratio = Math.exp(dot(x, b));
   for (const d of drivers.slice(3)) ratio *= d.mult;
   ratio = clamp(ratio, A.ratio_floor, A.ratio_cap);
   const implied = Math.max(1, Math.round(p.tvl_usd * ratio));
-  const spread = Math.exp(A.band_z * fit.sigma);
+  // Per-row band: the held-out spread, widened by the row's leverage (distance from the comparables) and
+  // by each stated assumption it leans on, since a haircut is a judgement no comparable has tested.
+  const h = dot(x, fit.V.map((row) => dot(row, x)));
+  const judged = drivers.length - 4 + (days === null ? 1 : 0);
+  const sd = Math.sqrt(fit.sigma ** 2 * (1 + h) + judged * A.assumption_sd ** 2);
+  const spread = Math.exp(A.band_z * sd);
   return {
     implied,
     low: Math.max(1, Math.round(implied / spread)),
     high: Math.round(implied * spread),
     ratio: round(ratio, 5),
+    band_x: round(spread, 2),
     base_ratio: round(Math.exp(b[0]!), 5),
     drivers: drivers.map((d) => ({ ...d, mult: round(d.mult, 4) })),
     flags,

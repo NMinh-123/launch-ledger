@@ -85,7 +85,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .up { color: var(--up); }
 .down { color: var(--down); }
 .val { font: 600 13.5px var(--mono); font-variant-numeric: tabular-nums; }
-.bandcell { width: 200px; }
+.bandcell { white-space: nowrap; }
 .band { position: relative; height: 10px; background: transparent; margin-top: 4px; }
 .band i { position: absolute; top: 3px; height: 4px; background: var(--band); border-radius: 2px; }
 .band b { position: absolute; top: 0; width: 3px; height: 10px; margin-left: -1px; background: var(--accent); border-radius: 1px; }
@@ -94,7 +94,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .tag.e { background: #dfeee6; color: var(--up); }
 .tag.f { background: var(--accent-soft); color: var(--accent); }
 .tag.g { background: var(--rule2); color: var(--ink2); }
-.farm { font-size: 12px; color: var(--ink2); white-space: nowrap; }
+.farm { font-size: 12px; color: var(--ink2); max-width: 190px; }
 .empty { color: var(--muted); padding: var(--s6); text-align: center; }
 
 /* Detail */
@@ -149,3 +149,13 @@ svg .diag { stroke: var(--accent); stroke-dasharray: 4 4; }
 .split .on { background: var(--accent-soft); border-color: #efc3ae; color: var(--ink); }
 .split a:hover { border-color: var(--ink2); }
 .split b { font-family: var(--mono); }
+.gauge .gbar { position: relative; height: 46px; margin: var(--s2) 0 var(--s3); }
+.gbar::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 2px; background: var(--rule2); }
+.gbar i { position: absolute; top: 5px; height: 12px; background: var(--band); border-radius: 3px; }
+.gbar b { position: absolute; top: 0; width: 4px; height: 22px; margin-left: -2px; background: var(--accent); border-radius: 2px; }
+.gbar span { position: absolute; top: 26px; transform: translateX(-50%); font: 12px var(--mono); color: var(--muted); white-space: nowrap; }
+.gbar span.mid { color: var(--ink); font-weight: 600; }
+.bx { font-size: 11px; color: var(--gold); }
+.bx.up { color: var(--up); }
+.bx.down { color: var(--down); }
+.gauge .lede { max-width: none; }

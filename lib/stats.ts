@@ -23,6 +23,15 @@ export function solve(A: number[][], b: number[]): number[] {
   return M.map((row, i) => row[n]! / row[i]!);
 }
 
+/** (X'WX + diag(penalty))^-1, column by column: the coefficient covariance up to the residual variance. */
+export function precisionInverse(X: number[][], w: number[], penalty: number[]): number[][] {
+  const p = penalty.length;
+  const A = Array.from({ length: p }, (_, j) => Array.from({ length: p }, (_, k) => (j === k ? penalty[j]! : 0)));
+  X.forEach((x, i) => { for (let j = 0; j < p; j++) for (let k = 0; k < p; k++) A[j]![k]! += w[i]! * x[j]! * x[k]!; });
+  const cols = Array.from({ length: p }, (_, j) => solve(A, Array.from({ length: p }, (_, k) => (k === j ? 1 : 0))));
+  return cols.map((_, j) => cols.map((c) => round(c[j]!, 8)));
+}
+
 export function median(xs: number[]): number {
   if (xs.length === 0) return 0;
   const s = [...xs].sort((a, b) => a - b);

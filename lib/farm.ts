@@ -121,61 +121,96 @@ function action(kind: string, name: string, chain: string, cap: string, asset: s
   }
 }
 
-export function farmPlan(p: SnapshotProtocol, v: Valuation): Plan {
+export function farmPlan(p: SnapshotProtocol, v: Valuation, family: string | null = null): Plan {
   const { chain, note } = pickChain(p);
   const tierKey = feeTier(chain);
   const tier = TIERS[tierKey]!;
   const capital = tierKey === 'mainnet' || tierKey === 'bitcoin' ? 2000 : tierKey === 'tron' ? 1000 : 500;
   const age = v.age_days;
-  const hold = age === null ? 60 : age < 180 ? 90 : age < 540 ? 60 : 45;
+  const fresh = v.flags.includes('fresh');
+  const gRel = v.growth_rel_pct;
+  const falling = gRel <= -5;
+  const rising = gRel >= 10;
+  const thin = p.tvl_usd < 20_000_000;
+  const deep = p.tvl_usd >= 1_000_000_000;
+  const veteran = age !== null && age >= 730;
+  // Holding window: longest for young records, shorter for veterans; a staged entry adds two weeks.
+  const hold = (age === null ? 60 : age < 180 ? 90 : age < 540 ? 60 : 45) + (falling || fresh ? 14 : 0);
   const weeks = Math.ceil(hold / 7);
+  const cadence = veteran ? 2 : 1; // weeks between activity
+  const actions = Math.ceil(weeks / cadence);
   const kind = kindOf(p.category);
   const cap = usd(capital);
+  const half = usd(capital / 2);
   const asset = tierKey === 'bitcoin' ? 'BTC' : tierKey === 'tron' ? 'USDT' : tierKey === 'mainnet' || tierKey === 'rollup' ? 'USDC' : "USDC (or the chain's native coin where USDC is not issued)";
   const a = action(kind, p.name, chain, cap, tierKey === 'bitcoin' ? 'BTC' : 'USDC');
-  const txCount = 1 + a.txs + weeks + 2;
-  const gasTotal = txCount * tier.gas;
-  const reward = (capital * ASSUMPTIONS.airdrop_share * v.implied) / p.tvl_usd;
   const g = p.change_7d;
-  const minutes = 15 + 20 + weeks * 10 + 15 + 10;
-  const steps: Step[] = [
-    {
-      do: `Set up a fresh wallet used only for ${p.name} and fund it on ${chain}${note}: withdraw ${cap} of ${asset} from an exchange straight to ${chain} where the exchange supports it, otherwise bridge it.`,
-      cost: `est. $0-2 exchange withdrawal fee, or ${usd(tier.gas * 2)}-${usd(Math.max(5, tier.gas * 4))} to bridge; fee profile: ${tier.label}`,
-      time: `15 minutes; settles in ${tier.settle}`,
-    },
-    {
-      do: a.enter + (a.extra ? ` ${a.extra}` : ''),
-      cost: `${cap} of capital at risk plus ~${usd(a.txs * tier.gas)} of gas for ${a.txs} transactions`,
-      time: kind === 'rwa' || kind === 'otc' ? '20 minutes once onboarding clears' : '20 minutes',
-    },
-    {
-      do: `Once a week, ${a.weekly} from the same wallet, so the address shows steady use across ${weeks} weekly snapshots rather than a single deposit.`,
-      cost: `~${usd(tier.gas)} of gas a week, ${usd(weeks * tier.gas)} over the plan`,
-      time: `10 minutes a week for ${weeks} weeks`,
-    },
-    {
-      do: `Check ${p.name}'s own site and announcements for a points, quest or referral page and register the wallet if one exists. The snapshot records no programme and no token for ${p.name}, so treat any reward as unconfirmed.`,
-      cost: 'free; never pay a fee or sign an approval to "check eligibility"',
-      time: '10 minutes, then a minute each week',
-    },
-    {
-      do: `Exit rule: withdraw if ${p.name}'s TVL falls more than 25% in one week (the snapshot week was ${g === null ? 'unreported' : `${g >= 0 ? '+' : ''}${g.toFixed(1)}%`}), if the contracts or team announce an incident, or once a token launches and the claim closes.`,
-      cost: `~${usd(2 * tier.gas)} of gas to withdraw and return funds`,
-      time: '15 minutes',
-    },
-    {
-      do: `Budget and break-even: about ${usd(gasTotal)} of gas over ${hold} days on ${cap} at work. If ${p.name} ever gave ${Math.round(ASSUMPTIONS.airdrop_share * 1000) / 10}% of this board's implied value (${usdShort(v.implied)}) to depositors pro rata to TVL, ${cap} would earn about ${usd(reward)}; that is an illustration of scale, not a forecast.`,
-      cost: `${usd(gasTotal)} total gas (est.), plus the capital's opportunity cost`,
-      time: `${hold} days held; about ${Math.round(minutes / 6) / 10} hours hands-on`,
-    },
-  ];
+  const week = g === null ? 'unreported' : `${g >= 0 ? '+' : ''}${g.toFixed(1)}%`;
+  const steps: Step[] = [];
+  let txs = 0;
+  let minutes = 0;
+  const add = (st: Step, t: number, m: number): void => { steps.push(st); txs += t; minutes += m; };
+
+  add({
+    do: `Set up a fresh wallet used only for ${p.name} and fund it on ${chain}${note}: withdraw ${cap} of ${asset} from an exchange straight to ${chain} where the exchange supports it, otherwise bridge it.`,
+    cost: `est. $0-2 exchange withdrawal fee, or ${usd(tier.gas * 2)}-${usd(Math.max(5, tier.gas * 4))} to bridge; fee profile: ${tier.label}`,
+    time: `15 minutes; settles in ${tier.settle}`,
+  }, 1, 15);
+
+  // Checks that come from this protocol's own record, at most the three that apply.
+  const checks: Step[] = [];
+  if (fresh) checks.push({ do: `${p.name} has been on record only ${age} days. Before depositing, find its audit report and the exact withdraw path in its docs, then make a $20 deposit and withdraw it to prove the exit works.`, cost: `~${usd(2 * tier.gas)} of gas for the test (est.)`, time: '30 minutes' });
+  if (v.flags.includes('pass-through')) checks.push({ do: `Pick the vault by what it lends into, not its headline rate: ${p.name}'s TVL is mostly deposits routed to other markets, so you carry those markets' risk plus the curator fee. Prefer a vault whose underlying market you would use directly.`, cost: 'free to read; curator fees come out of the yield', time: '20 minutes' });
+  if (thin) checks.push({ do: `TVL is only ${usdShort(p.tvl_usd)}: keep the position under 0.1% of it (${usd(p.tvl_usd * 0.001)}) and check the pool or vault can absorb a withdrawal of your size before you deposit.`, cost: 'free', time: '10 minutes' });
+  if (falling) checks.push({ do: `TVL moved ${week} in the snapshot week, ${Math.abs(gRel).toFixed(0)} points behind the market's median week, so stage the entry: deposit ${half} now and the other ${half} only after a week in which TVL is flat or rising.`, cost: `one extra deposit, ~${usd(tier.gas)} of gas`, time: '10 minutes, one week apart' });
+  if (rising) checks.push({ do: `TVL grew ${week} in the snapshot week, ${gRel.toFixed(0)} points ahead of the market: inflows like this can fill deposit caps, so confirm cap headroom before you bridge.`, cost: 'free', time: '5 minutes' });
+  if (family !== null) checks.push({ do: `${p.name} shares its brand with ${family}. Any reward may arrive in that existing token rather than a new one, so value it at that token's price, not at this board's implied value.`, cost: 'free', time: '5 minutes' });
+  if (v.flags.includes('own-dollar') || v.flags.includes('dollar')) checks.push({ do: `The product is, or wraps, a dollar token: check its peg on a DEX and its redemption terms before minting, and size the position as cash you could see redeem slowly.`, cost: 'free to check', time: '10 minutes' });
+  for (const c of checks.slice(0, 3)) add(c, c.cost.includes('gas') ? 2 : 0, 15);
+
+  add({
+    do: (falling ? a.enter.split(cap).join(half) : a.enter) + (a.extra ? ` ${a.extra}` : ''),
+    cost: `${falling ? half : cap} of capital at risk plus ~${usd(a.txs * tier.gas)} of gas for ${a.txs} transactions (est.)`,
+    time: kind === 'rwa' || kind === 'otc' ? '20 minutes once onboarding clears' : '20 minutes',
+  }, a.txs, 20);
+
+  add({
+    do: veteran
+      ? `Every two weeks, ${a.weekly}. ${p.name} has run ${(age! / 365.25).toFixed(1)} years with no token on record, so treat the position's own yield as the return and any token as a bonus.`
+      : `Once a week, ${a.weekly} from the same wallet, so the address shows steady use across ${weeks} weekly snapshots rather than one deposit.`,
+    cost: kind === 'pay' ? 'routing fees of a few cents a payment off-chain (est.)' : `~${usd(tier.gas)} of gas each time, ${usd(actions * tier.gas)} over the plan (est.)`,
+    time: `10 minutes, ${actions} times over ${weeks} weeks`,
+  }, kind === 'pay' ? 0 : actions, actions * 10);
+
+  add({
+    do: `Check ${p.name}'s own site and announcements for a points, quest or referral page and register the wallet if one exists. The snapshot records no programme and no token for it, so treat any reward as unconfirmed.`,
+    cost: 'free; never pay a fee or sign an approval to "check eligibility"',
+    time: '10 minutes, then a minute each week',
+  }, 0, 10);
+
+  const drop = deep ? 15 : thin ? 30 : 25;
+  add({
+    do: `Exit rule: withdraw if TVL falls more than ${drop}% in one week (the snapshot week was ${week}; ${deep ? 'a large book rarely moves that fast without a reason' : thin ? 'thin books swing, so the bar is wider' : 'a typical bar for its size'}), if an incident is announced, or once a token launches and its claim closes.`,
+    cost: `~${usd(2 * tier.gas)} of gas to withdraw and return funds (est.)`,
+    time: '15 minutes',
+  }, 2, 15);
+
+  const gasTotal = txs * tier.gas;
+  const reward = (capital * ASSUMPTIONS.airdrop_share * v.implied) / p.tvl_usd;
+  const rLo = reward / v.band_x;
+  const rHi = reward * v.band_x;
+  add({
+    do: `Budget: about ${usd(gasTotal)} of gas over ${hold} days on ${cap}. If ${p.name} ever gave ${ASSUMPTIONS.airdrop_share * 100}% of this board's implied value (${usdShort(v.implied)}) to depositors pro rata to TVL, ${cap} would earn about ${usd(reward)} (${usd(rLo)}-${usd(rHi)} across the 80% band). ${reward * 1.5 < gasTotal ? 'Gas likely exceeds it: farm only if you want the position anyway.' : 'An illustration of scale, not a forecast.'}`,
+    cost: `${usd(gasTotal)} total gas (est.), plus the capital's opportunity cost`,
+    time: `${hold} days held; about ${Math.round(minutes / 6) / 10} hours hands-on`,
+  }, 0, 0);
+
   return {
     chain,
     fee_tier: tierKey,
     capital_usd: capital,
     gas_per_tx_usd: tier.gas,
-    tx_count: txCount,
+    tx_count: txs,
     gas_total_usd: Math.round(gasTotal * 100) / 100,
     hold_days: hold,
     hands_on_minutes: minutes,
