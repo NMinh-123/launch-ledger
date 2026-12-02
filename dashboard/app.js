@@ -90,9 +90,10 @@
   function boardView() {
     var rows = filtered();
     var wl = ROWS.filter(function (r) { return r.w; }).length;
-    var h = '<section class="hero"><div><h1>' + ROWS.length + ' protocols with no token on record, priced off the ' + M.n + ' that trade</h1>' +
+    var h = '<section class="hero"><div><h1>' + ROWS.length + ' pre-token protocols, priced off the ' + M.n + ' that trade</h1>' +
       '<p class="lede">Every protocol in the ' + D.as_of + ' DefiLlama snapshot that records no token and is not a wrapped, staked or bridged product, ranked by the market cap its token would carry if it traded at the multiple the market pays comparable protocols today. Each row has a costed farm plan. The value is this board\'s estimate, not a forecast that a token will launch.</p></div>' +
       '<div class="kpis"><div class="kpi"><b>' + wl + ' / ' + D.watch_n + '</b><span>watchlist covered</span></div><div class="kpi"><b>' + (ROWS.length - wl) + '</b><span>early rows below $' + (D.floor / 1e6) + 'M</span></div><div class="kpi"><b>' + D.aside.length + '</b><span>set aside as derivative</span></div><div class="kpi"><b>×' + M.loo_median_miss_multiple + '</b><span>typical held-out miss</span></div></div></section>';
+    h += '<div class="split"><span class="on"><b>' + ROWS.length + '</b> no token on record · ranked below</span><a href="#/live"><b>' + M.n + '</b> token trades · the price list, not ranked →</a><a href="#/aside"><b>' + D.aside.length + '</b> product of a trading token · set aside →</a><span class="sub">of ' + D.universe + ' protocols ≥ $5M TVL</span></div>';
     h += '<div class="filters" role="search">' +
       '<label class="field">Search<input type="search" id="fq" placeholder="Name, category or chain" value="' + esc(state.q) + '"></label>' +
       '<label class="field">Category group<select id="fa"><option value="">All groups</option>' + archs.map(function (a) { return '<option' + (a === state.a ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') + '</select></label>' +
@@ -222,6 +223,7 @@
       '<div><div class="card"><h3>Fitted coefficients</h3><table><tbody><tr><td>Base multiple (median trading token)</td><td class="n r">' + mult(M.base_ratio) + '</td></tr><tr><td>Size elasticity</td><td class="n r">' + M.size_elasticity + '</td></tr><tr><td>Age coefficient</td><td class="n r">' + M.age_beta.toFixed(3) + '</td></tr><tr><td>Median comparable TVL</td><td class="n r">' + usd(M.centre.tvl_usd) + '</td></tr></tbody></table></div>' +
       '<div class="card"><h3>Category groups (shrunk multipliers)</h3><table><thead><tr><th>Group</th><th class="r">Comparables</th><th class="r">Multiplier</th></tr></thead><tbody>' +
       M.categories.map(function (c) { return '<tr><td>' + esc(c.name) + '</td><td class="n r">' + c.n + '</td><td class="n r">' + mult(c.mult) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+      '<div class="card"><h3>Code behind the numbers</h3><p class="lede">main.ts builds this page from the snapshot alone. The valuation code ships beside the page: <a href="src-model.ts.txt">src-model.ts.txt</a> (fitModel, value, setAsideReason, familyOf, peersOf) and <a href="src-stats.ts.txt">src-stats.ts.txt</a> (fitRobust, robustSigma). No protocol is named in either.</p></div>' +
       '<div class="card"><h3>What this board does not claim</h3><p class="lede">It does not predict whether or when a token launches, does not know any protocol\'s fees, revenue or users (the snapshot has none), and does not say a protocol has no token, only that DefiLlama records none. Implied values are this board\'s estimate.</p></div></div></div>';
     app.innerHTML = h;
   }

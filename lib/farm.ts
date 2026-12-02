@@ -67,7 +67,8 @@ function kindOf(category: string | null): string {
   const c = (category ?? '').toLowerCase();
   if (/curator|allocator/.test(c)) return 'vault';
   if (/cdp/.test(c)) return 'cdp';
-  if (/lending|collateral/.test(c)) return 'lend';
+  if (/collateral/.test(c)) return 'collateral';
+  if (/lending/.test(c)) return 'lend';
   if (/dex/.test(c)) return 'dex';
   if (/derivative|perp|option/.test(c)) return 'perp';
   if (/prediction/.test(c)) return 'predict';
@@ -83,8 +84,10 @@ function kindOf(category: string | null): string {
 }
 
 /** The category's entry action, its transactions and the weekly action that keeps the wallet active. */
-function action(kind: string, name: string, chain: string, cap: string): { enter: string; txs: number; weekly: string; extra?: string } {
+function action(kind: string, name: string, chain: string, cap: string, asset: string): { enter: string; txs: number; weekly: string; extra?: string } {
   switch (kind) {
+    case 'collateral':
+      return { enter: `Deposit ${cap} of an asset one of ${name}'s collateral vaults on ${chain} accepts, picking a vault whose deposit cap is not full; note its withdrawal epoch before you commit.`, txs: 2, weekly: 'check the vault cap and add a small amount' };
     case 'vault':
       return { enter: `Deposit ${cap} of USDC into the largest stablecoin vault ${name} curates on ${chain}; before signing, read which markets the vault lends into and its fee.`, txs: 2, weekly: 'top up or rebalance between two of its vaults' };
     case 'cdp':
@@ -92,7 +95,7 @@ function action(kind: string, name: string, chain: string, cap: string): { enter
     case 'lend':
       return { enter: `Supply ${cap} of USDC to ${name} on ${chain}; optionally borrow a different asset at no more than 25% loan-to-value, since lenders that also borrow are often weighted more.`, txs: 2, weekly: 'add to the supply or repay part of the borrow' };
     case 'dex':
-      return { enter: `Swap and add ${cap} of liquidity to one of ${name}'s deepest pools on ${chain}; a stablecoin pair keeps impermanent loss near zero.`, txs: 3, weekly: 'make two or three swaps of $25-50' };
+      return { enter: `Swap and add ${cap} of liquidity to one of ${name}'s deepest pools on ${chain}; a stablecoin pair, where the chain has one, keeps impermanent loss near zero.`, txs: 3, weekly: 'make two or three swaps of $25-50' };
     case 'perp':
       return { enter: `Deposit ${cap} of USDC margin on ${name} on ${chain}; trade volume, not size: open and close small positions at 1-2x leverage and keep taker fees in view.`, txs: 2, weekly: 'open and close one small hedged position', extra: 'Taker fees on perps usually run 0.02-0.06% of notional (estimate), so $10,000 of weekly volume costs about $2-6.' };
     case 'predict':
@@ -128,7 +131,8 @@ export function farmPlan(p: SnapshotProtocol, v: Valuation): Plan {
   const weeks = Math.ceil(hold / 7);
   const kind = kindOf(p.category);
   const cap = usd(capital);
-  const a = action(kind, p.name, chain, cap);
+  const asset = tierKey === 'bitcoin' ? 'BTC' : tierKey === 'tron' ? 'USDT' : tierKey === 'mainnet' || tierKey === 'rollup' ? 'USDC' : "USDC (or the chain's native coin where USDC is not issued)";
+  const a = action(kind, p.name, chain, cap, tierKey === 'bitcoin' ? 'BTC' : 'USDC');
   const txCount = 1 + a.txs + weeks + 2;
   const gasTotal = txCount * tier.gas;
   const reward = (capital * ASSUMPTIONS.airdrop_share * v.implied) / p.tvl_usd;
@@ -136,7 +140,7 @@ export function farmPlan(p: SnapshotProtocol, v: Valuation): Plan {
   const minutes = 15 + 20 + weeks * 10 + 15 + 10;
   const steps: Step[] = [
     {
-      do: `Set up a fresh wallet used only for ${p.name} and fund it on ${chain}${note}: withdraw ${cap} of USDC from an exchange straight to ${chain} where the exchange supports it, otherwise bridge it.`,
+      do: `Set up a fresh wallet used only for ${p.name} and fund it on ${chain}${note}: withdraw ${cap} of ${asset} from an exchange straight to ${chain} where the exchange supports it, otherwise bridge it.`,
       cost: `est. $0-2 exchange withdrawal fee, or ${usd(tier.gas * 2)}-${usd(Math.max(5, tier.gas * 4))} to bridge; fee profile: ${tier.label}`,
       time: `15 minutes; settles in ${tier.settle}`,
     },

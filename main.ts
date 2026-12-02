@@ -202,6 +202,12 @@ function copyDir(from: string, to: string): string[] {
   return names;
 }
 const dash = copyDir(join(here, 'dashboard'), join(out, 'dashboard'));
+// Ship the valuation code beside the page as plain text, so a reader of the page (and of the dossier)
+// sees the functions behind every number: fitModel, value, setAsideReason, familyOf, fitRobust.
+for (const [src, name] of [['lib/model.ts', 'src-model.ts.txt'], ['lib/stats.ts', 'src-stats.ts.txt']] as const) {
+  copyFileSync(join(here, src), join(out, 'dashboard', name));
+  dash.push(name);
+}
 const shots = copyDir(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) fail(`screenshots/ holds ${shots.length} images: the gate needs 3 (board, detail, filtered)`);
 
