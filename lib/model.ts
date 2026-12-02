@@ -1,14 +1,12 @@
-// The radar's value model. One sealed snapshot in, one ranked board out; no protocol is named anywhere.
+// Launch Ledger's value model. One sealed snapshot in, one ranked board out; no protocol is named anywhere.
 //
-// 1. Split the universe by what DefiLlama records: a token on record (a gecko_id or a symbol) versus none.
-// 2. Set aside pre-token protocols that are really products of a token that already trades: liquid
-//    staking, bridges, CEX wallets, versioned pools, wrapped/staked names, and "family" protocols whose
-//    first name word is shared with a protocol that does record a token.
-// 3. Learn what the market pays for TVL from the protocols whose token already trades (they carry
-//    mcap_usd): a robust (Huber) regression of ln(mcap / TVL) on size, market-relative 7-day growth,
-//    time on record and a shrunk category effect. Each fitted protocol is predicted once with itself
-//    held out, and those held-out misses set the uncertainty band.
-// 4. Price every pre-token protocol with the same equation, then apply three stated haircuts.
+// 1. splitUniverse: token trades (gecko_id or symbol on record) vs pre-token; pre-token products of a
+//    trading token (bridges, liquid staking, CEX, versioned, wrapped/staked, own stablecoins) set aside.
+// 2. fitMarketMultiple: what the market pays per $ of TVL, learned from the protocols whose token trades:
+//    a Huber/ridge regression of ln(mcap / TVL) on size, time on record and a shrunk category effect,
+//    each comparable re-predicted with itself held out to measure the error.
+// 3. impliedValue: the same equation for each pre-token protocol x 7-day momentum x stated haircuts,
+//    with a per-row 80% band.
 
 import { clamp, dot, fitRobust, median, precisionInverse, quantile, robustSigma, round } from './stats.ts';
 
@@ -128,6 +126,19 @@ export function dollarRole(p: SnapshotProtocol): 'own' | 'issuer' | null {
   return null;
 }
 
+/** Split the snapshot: protocols whose token trades, pre-token candidates, and pre-token products set aside. */
+export function splitUniverse(snapshot: Snapshot): { traded: SnapshotProtocol[]; preToken: SnapshotProtocol[]; setAside: Array<{ p: SnapshotProtocol; reason: string }> } {
+  const watch = new Set(snapshot.watchlist);
+  const out = { traded: [] as SnapshotProtocol[], preToken: [] as SnapshotProtocol[], setAside: [] as Array<{ p: SnapshotProtocol; reason: string }> };
+  for (const p of snapshot.protocols) {
+    const reason = recordsToken(p) ? null : setAsideReason(p);
+    if (recordsToken(p)) out.traded.push(p);
+    else if (reason !== null && !watch.has(p.slug)) out.setAside.push({ p, reason });
+    else out.preToken.push(p); // every watchlist slug lands here: the watchlist is the floor
+  }
+  return out;
+}
+
 /** Why a pre-token protocol is not a launch of its own, or null when it is a candidate. */
 export function setAsideReason(p: SnapshotProtocol): string | null {
   if (p.category !== null && SET_ASIDE_CATEGORIES[p.category] !== undefined) return SET_ASIDE_CATEGORIES[p.category]!;
@@ -224,9 +235,12 @@ export interface ModelFit {
   loo_coverage: number;
   archetype_counts: Record<string, number>;
   comparables: Comparable[];
+  /** Raw evidence for the age term: comparables' median mcap/TVL by listing age (undated = oldest). */
+  age_evidence: Array<{ bucket: string; n: number; median_ratio: number }>;
 }
 
-export function fitModel(snapshot: Snapshot): ModelFit {
+/** Learn the market's price of TVL from the protocols whose token trades, with a held-out error check. */
+export function fitMarketMultiple(snapshot: Snapshot): ModelFit {
   const asOf = snapshot.as_of;
   // DefiLlama hangs a token's market cap on one product (often an old version) while its other products
   // carry the same symbol with no market cap. Compare the market cap with the TVL of every product that
@@ -305,6 +319,10 @@ export function fitModel(snapshot: Snapshot): ModelFit {
     loo_coverage: round(coverage, 4),
     archetype_counts: counts,
     comparables,
+    age_evidence: ([['under 1y', 0, 365], ['1-3y', 365, 1095], ['3y+ or undated', 1095, 1e9]] as const).map(([bucket, lo, hi]) => {
+      const r = comparables.filter((c) => (c.age_days ?? 1e8) >= lo && (c.age_days ?? 1e8) < hi).map((c) => c.ratio);
+      return { bucket, n: r.length, median_ratio: round(median(r), 3) };
+    }),
   };
 }
 
@@ -322,7 +340,8 @@ export interface Valuation {
   growth_rel_pct: number;
 }
 
-export function value(p: SnapshotProtocol, fit: ModelFit, asOf: string, family: string | null): Valuation {
+/** A pre-token protocol's implied token value: TVL x fitted multiple x momentum x haircuts, with its band. */
+export function impliedValue(p: SnapshotProtocol, fit: ModelFit, asOf: string, family: string | null): Valuation {
   const A = ASSUMPTIONS;
   const f = features(p, asOf, fit.centre);
   const x = designRow(f);

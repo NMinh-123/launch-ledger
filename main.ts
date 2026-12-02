@@ -15,7 +15,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARCHETYPE_NAMES, ASSUMPTIONS, archetype, brandWord, familyOf, fitModel, peersOf, recordsToken, setAsideReason, tokenFamilies, value } from './lib/model.ts';
+import { ARCHETYPE_NAMES, ASSUMPTIONS, archetype, brandWord, familyOf, fitMarketMultiple, impliedValue, peersOf, recordsToken, splitUniverse, tokenFamilies } from './lib/model.ts';
 import type { Snapshot, SnapshotProtocol, Valuation } from './lib/model.ts';
 import { farmPlan, stepString } from './lib/farm.ts';
 import type { Plan } from './lib/farm.ts';
@@ -47,35 +47,21 @@ const watch = new Set(snap.watchlist);
 const bySlug = new Map(snap.protocols.map((p) => [p.slug, p]));
 
 // 1. Fit the market's price of TVL on the protocols whose token trades.
-const fit = fitModel(snap);
+const fit = fitMarketMultiple(snap);
 const families = tokenFamilies(snap);
 
-// 2. Split the pre-token universe into candidates and set-asides.
+// 2. Split the universe; price and plan every pre-token candidate (every watchlist slug included).
 interface Scored { p: SnapshotProtocol; v: Valuation; plan: Plan; family: string | null }
+const universe = splitUniverse(snap);
+const asides = universe.setAside;
 const candidates: Scored[] = [];
-const asides: Array<{ p: SnapshotProtocol; reason: string }> = [];
-for (const p of snap.protocols) {
-  if (recordsToken(p)) continue;
-  const reason = setAsideReason(p);
-  if (reason !== null && !watch.has(p.slug)) {
-    asides.push({ p, reason });
-    continue;
-  }
+for (const p of universe.preToken) {
   if (p.tvl_usd < ASSUMPTIONS.early_min_tvl_usd && !watch.has(p.slug)) continue;
   const family = familyOf(p, families);
-  const v = value(p, fit, snap.as_of, family);
+  const v = impliedValue(p, fit, snap.as_of, family);
   candidates.push({ p, v, plan: farmPlan(p, v, family), family });
 }
-// The watchlist is the floor: a slug that records a token by our reading still gets a row.
-for (const slug of snap.watchlist) {
-  const p = bySlug.get(slug);
-  if (p === undefined) fail(`watchlist slug ${slug} is not in protocols`);
-  if (!candidates.some((c) => c.p.slug === slug)) {
-    const family = familyOf(p, families);
-    const v = value(p, fit, snap.as_of, family);
-    candidates.push({ p, v, plan: farmPlan(p, v, family), family });
-  }
-}
+for (const slug of snap.watchlist) if (!bySlug.has(slug)) fail(`watchlist slug ${slug} is not in protocols`);
 candidates.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : 1));
 // Sibling products: candidates sharing a brand word would most likely share one token, so each row names
 // the others and the brand's combined value (no haircut: each row is that product's share).
@@ -144,6 +130,7 @@ const modelCard = {
   base_ratio: round(Math.exp(fit.beta[0]!), 4),
   size_elasticity: round(1 + fit.beta[1]!, 3),
   age_beta: fit.beta[2],
+  age_evidence: fit.age_evidence,
   categories: ARCHETYPE_NAMES.map((a, i) => ({ name: a, n: fit.archetype_counts[a] ?? 0, mult: round(Math.exp(fit.beta[3 + i]!), 3) })),
   assumptions: ASSUMPTIONS,
 };
@@ -196,7 +183,7 @@ const page = {
       hold: c.plan.hold_days,
       mins: c.plan.hands_on_minutes,
       rw: c.plan.indicative_reward_usd,
-      st: c.plan.steps.map((s) => [s.do, s.cost, s.time]),
+      st: c.plan.steps.map((s) => [s.do, s.cost, s.time, s.usd ?? 0, s.min ?? 0]),
     },
   })),
   aside: asides

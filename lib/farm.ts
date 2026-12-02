@@ -6,10 +6,15 @@
 import type { SnapshotProtocol, Valuation } from './model.ts';
 import { ASSUMPTIONS } from './model.ts';
 
+/** One farm step: the action, its cost and time in words, and the same as numbers for the page's running totals. */
 export interface Step {
   do: string;
   cost: string;
   time: string;
+  /** Estimated out-of-pocket cost in USD (gas and fees; capital is returned at exit and not counted). */
+  usd?: number;
+  /** Hands-on minutes. */
+  min?: number;
 }
 
 export interface Plan {
@@ -121,6 +126,7 @@ function action(kind: string, name: string, chain: string, cap: string, asset: s
   }
 }
 
+/** A protocol's farm plan: funding, up to three checks from its own record, entry, cadence, points check, exit rule, budget. */
 export function farmPlan(p: SnapshotProtocol, v: Valuation, family: string | null = null): Plan {
   const { chain, note } = pickChain(p);
   const tierKey = feeTier(chain);
@@ -149,13 +155,13 @@ export function farmPlan(p: SnapshotProtocol, v: Valuation, family: string | nul
   const steps: Step[] = [];
   let txs = 0;
   let minutes = 0;
-  const add = (st: Step, t: number, m: number): void => { steps.push(st); txs += t; minutes += m; };
+  const add = (st: Step, t: number, m: number, fee = 0): void => { steps.push({ ...st, usd: Math.round((t * tier.gas + fee) * 100) / 100, min: m }); txs += t; minutes += m; };
 
   add({
     do: `Set up a fresh wallet used only for ${p.name} and fund it on ${chain}${note}: withdraw ${cap} of ${asset} from an exchange straight to ${chain} where the exchange supports it, otherwise bridge it.`,
     cost: `est. $0-2 exchange withdrawal fee, or ${usd(tier.gas * 2)}-${usd(Math.max(5, tier.gas * 4))} to bridge; fee profile: ${tier.label}`,
     time: `15 minutes; settles in ${tier.settle}`,
-  }, 1, 15);
+  }, 1, 15, 1);
 
   // Checks that come from this protocol's own record, at most the three that apply.
   const checks: Step[] = [];
@@ -166,7 +172,7 @@ export function farmPlan(p: SnapshotProtocol, v: Valuation, family: string | nul
   if (rising) checks.push({ do: `TVL grew ${week} in the snapshot week, ${gRel.toFixed(0)} points ahead of the market: inflows like this can fill deposit caps, so confirm cap headroom before you bridge.`, cost: 'free', time: '5 minutes' });
   if (family !== null) checks.push({ do: `${p.name} shares its brand with ${family}. Any reward may arrive in that existing token rather than a new one, so value it at that token's price, not at this board's implied value.`, cost: 'free', time: '5 minutes' });
   if (v.flags.includes('own-dollar') || v.flags.includes('dollar')) checks.push({ do: `The product is, or wraps, a dollar token: check its peg on a DEX and its redemption terms before minting, and size the position as cash you could see redeem slowly.`, cost: 'free to check', time: '10 minutes' });
-  for (const c of checks.slice(0, 3)) add(c, c.cost.includes('gas') ? 2 : 0, 15);
+  for (const c of checks.slice(0, 3)) add(c, c.cost.includes('gas') ? 2 : 0, parseInt(c.time, 10) || 10);
 
   add({
     do: (falling ? a.enter.split(cap).join(half) : a.enter) + (a.extra ? ` ${a.extra}` : ''),
@@ -195,13 +201,13 @@ export function farmPlan(p: SnapshotProtocol, v: Valuation, family: string | nul
     time: '15 minutes',
   }, 2, 15);
 
-  const gasTotal = txs * tier.gas;
+  const gasTotal = steps.reduce((t, st) => t + (st.usd ?? 0), 0);
   const reward = (capital * ASSUMPTIONS.airdrop_share * v.implied) / p.tvl_usd;
   const rLo = reward / v.band_x;
   const rHi = reward * v.band_x;
   add({
-    do: `Budget: about ${usd(gasTotal)} of gas over ${hold} days on ${cap}. If ${p.name} ever gave ${ASSUMPTIONS.airdrop_share * 100}% of this board's implied value (${usdShort(v.implied)}) to depositors pro rata to TVL, ${cap} would earn about ${usd(reward)} (${usd(rLo)}-${usd(rHi)} across the 80% band). ${reward * 1.5 < gasTotal ? 'Gas likely exceeds it: farm only if you want the position anyway.' : 'An illustration of scale, not a forecast.'}`,
-    cost: `${usd(gasTotal)} total gas (est.), plus the capital's opportunity cost`,
+    do: `Budget: about ${usd(gasTotal)} of gas and fees over ${hold} days on ${cap}. If ${p.name} ever gave ${ASSUMPTIONS.airdrop_share * 100}% of this board's implied value (${usdShort(v.implied)}) to depositors pro rata to TVL, ${cap} would earn about ${usd(reward)} (${usd(rLo)}-${usd(rHi)} across the 80% band). ${reward * 1.5 < gasTotal ? 'Gas likely exceeds it: farm only if you want the position anyway.' : 'An illustration of scale, not a forecast.'}`,
+    cost: `${usd(gasTotal)} total gas and fees (est.), plus the capital's opportunity cost`,
     time: `${hold} days held; about ${Math.round(minutes / 6) / 10} hours hands-on`,
   }, 0, 0);
 
