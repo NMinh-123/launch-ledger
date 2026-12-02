@@ -1,12 +1,16 @@
-# Launch Ledger
+# launch-ledger
 
-A token launch radar for make.fun's `token-radar-01` bounty. It reads the sealed DefiLlama snapshot,
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/NMinh-123/launch-ledger/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/NMinh-123/launch-ledger/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
+**Launch Ledger.** A token launch radar for make.fun's `token-radar-01` bounty. It reads the sealed DefiLlama snapshot,
 finds every protocol that records no token and is not a wrapped, staked or bridged product of one that
 trades, prices each one off the protocols whose token already trades, and gives every row a costed
 farm plan. The output is a static dashboard: a sortable, filterable board, a detail page per protocol,
 a calibration view and the method.
 
-## Run
+## Run it
 
 ```sh
 mkdir -p out
@@ -48,3 +52,7 @@ on every row. No protocol name appears anywhere in the code.
 ## License
 
 MIT, see `LICENSE`.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=wqbd6n1p&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
