@@ -85,24 +85,13 @@ td { padding: 8px var(--s3); border-bottom: 1px solid var(--rule2); vertical-ali
 tbody tr:last-child td { border-bottom: 0; }
 .tablewrap tbody tr { cursor: pointer; }
 .tablewrap tbody tr:hover { background: #f6f1e6; }
-tr.wl td:first-child { box-shadow: inset 3px 0 var(--gold); }
-.rank { font: 600 13px var(--mono); color: var(--muted); width: 40px; }
 .pname { font-weight: 600; text-decoration: none; }
 .pname:hover { color: var(--accent); }
 .val { font: 600 13.5px var(--mono); }
-.bandcell { white-space: nowrap; }
-.bx { font-size: 11px; color: var(--gold); }
-.bx.up { color: var(--up); }
-.bx.down { color: var(--down); }
 .band, .gbar { position: relative; height: 10px; margin-top: 4px; }
 .band i, .gbar i { position: absolute; top: 3px; height: 4px; background: var(--band); border-radius: 2px; }
 .band b, .gbar b { position: absolute; top: 0; width: 3px; height: 10px; margin-left: -1px; background: var(--accent); border-radius: 1px; }
-.tag { display: inline-block; font: 600 10.5px/1 var(--sans); letter-spacing: .04em; padding: 3px 6px; border-radius: 3px; margin-right: 3px; white-space: nowrap; }
-.tag.w { background: #f2e6c9; color: var(--gold); }
-.tag.e { background: #dfeee6; color: var(--up); }
-.tag.f { background: var(--accent-soft); color: var(--accent); }
-.tag.g { background: var(--rule2); color: var(--ink2); }
-.farm { font-size: 12px; color: var(--ink2); max-width: 190px; }
+.farm { font-size: 12px; color: var(--ink2); }
 .empty { color: var(--muted); padding: var(--s6); text-align: center; }
 
 /* Cards, detail */
@@ -133,9 +122,6 @@ tr.total td { border-top: 2px solid var(--ink); font-weight: 600; }
 .plan .sub { font: 11px/1.3 var(--sans); white-space: normal; width: 300px; margin-left: auto; }
 .plan td { padding: 6px var(--s3); }
 .formula code { font: inherit; }
-.crit ol { margin: 0; padding-left: var(--s5); color: var(--ink2); }
-.crit li { margin: 0 0 var(--s1); }
-.crit { margin-top: var(--s4); }
 
 /* Method & calibration */
 .prose p { color: var(--ink2); }
@@ -146,3 +132,26 @@ svg .dot.hi { fill: var(--accent); fill-opacity: .9; }
 svg .axis { stroke: var(--rule); }
 svg .diag { stroke: var(--accent); stroke-dasharray: 4 4; }
 @media (max-width: 1100px) { .hero, .grid2 { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } }
+/* Board: scope pills, codes, tiers, odds */
+.pill { display: inline-block; width: 18px; height: 18px; line-height: 16px; text-align: center; border-radius: 50%; font: 700 10px var(--sans); margin-right: 6px; text-decoration: none; vertical-align: 1px; }
+.pill.w { background: var(--gold); color: #fff; border: 1px solid var(--gold); }
+.pill.e { color: var(--up); border: 1px solid var(--up); }
+.code { font: 600 10px var(--mono); color: var(--ink2); background: var(--rule2); padding: 1px 4px; border-radius: 3px; margin-left: 5px; text-decoration: none; vertical-align: 1px; }
+.code.warn { background: var(--accent-soft); color: var(--accent); }
+tr.wl td:first-child { box-shadow: inset 3px 0 var(--gold); }
+tr.wl { background: #fbf6ea; }
+.board td { padding: 7px var(--s3); }
+.rank { font: 13px var(--mono); color: var(--muted); width: 64px; white-space: nowrap; }
+.rank b { color: var(--ink); font-weight: 600; }
+.rank span { font-size: 11px; margin-left: 6px; }
+tr.tier td { background: #efe9dc; font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--ink2); padding: 5px var(--s3); cursor: default; }
+.vcell { white-space: nowrap; }
+.vcell .band { display: inline-block; vertical-align: middle; width: 110px; margin: 0 0 0 10px; }
+.odds { font-size: 12px; padding: 2px 6px; border-radius: 3px; background: linear-gradient(90deg, #d9e8df var(--p), var(--rule2) var(--p)); }
+.farm { white-space: nowrap; }
+.legend { font-size: 11.5px; color: var(--muted); margin: var(--s2) 0 0; }
+.legend .pill { width: 15px; height: 15px; line-height: 13px; font-size: 9px; margin: 0 2px 0 6px; }
+.rankline { font-size: 13px; color: var(--ink2); }
+.rankline b { font: 600 15px var(--mono); color: var(--accent); }
+.kind { font: 600 9.5px var(--sans); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border: 1px solid var(--rule); border-radius: 3px; padding: 0 3px; }
+.kind.fit { color: var(--up); border-color: #b9d6c6; }

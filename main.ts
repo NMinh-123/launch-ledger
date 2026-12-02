@@ -19,7 +19,7 @@ import { ARCHETYPE_NAMES, ASSUMPTIONS, archetype, brandWord, familyOf, fitMarket
 import type { Snapshot, SnapshotProtocol, Valuation } from './lib/model.ts';
 import { farmPlan, stepString } from './lib/farm.ts';
 import type { Plan } from './lib/farm.ts';
-import { round } from './lib/stats.ts';
+import { rankStability, round } from './lib/stats.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -85,6 +85,10 @@ for (let i = 1; i < candidates.length; i++) {
 }
 if (candidates.length < 100) fail(`only ${candidates.length} rows: the gate needs 100`);
 
+// Rank stability: how often each row stays in the top quarter when every value is redrawn from its own band.
+const TOP_N = Math.round(candidates.length / 4);
+const stability = rankStability(candidates.map((c) => Math.log(c.v.implied)), candidates.map((c) => Math.log(c.v.band_x) / ASSUMPTIONS.band_z), TOP_N);
+
 // 3. board.json
 const rows = candidates.map((c, i) => ({
   rank: i + 1,
@@ -107,7 +111,8 @@ const rows = candidates.map((c, i) => ({
   shares_brand_with: c.family,
   sibling_products: siblings.get(c.p.slug)?.names ?? [],
   implied_band_multiple: c.v.band_x,
-  drivers: c.v.drivers.map((d) => ({ driver: d.label, multiplier: d.mult, why: d.why })),
+  rank_stability: { top_quarter_share: stability[i]!.top, rank_p10: stability[i]!.p10, rank_p90: stability[i]!.p90 },
+  drivers: c.v.drivers.map((d) => ({ driver: d.label, multiplier: d.mult, fitted: d.fitted, why: d.why })),
   farm: { chain: c.plan.chain, capital_usd: c.plan.capital_usd, gas_total_usd_est: c.plan.gas_total_usd, hold_days: c.plan.hold_days, hands_on_minutes: c.plan.hands_on_minutes },
   farm_steps: c.plan.steps.map(stepString),
 }));
@@ -130,7 +135,11 @@ const modelCard = {
   base_ratio: round(Math.exp(fit.beta[0]!), 4),
   size_elasticity: round(1 + fit.beta[1]!, 3),
   age_beta: fit.beta[2],
-  age_evidence: fit.age_evidence,
+  age_se: fit.age_se,
+  loo_without_age: fit.loo_without_age,
+  fresh_comparables: fit.fresh_comparables,
+  fitted_haircuts: ASSUMPTIONS.fitted_marks.map((m, i) => ({ mark: m, n: fit.mark_counts[m] ?? 0, mult: round(Math.exp(fit.beta[3 + ARCHETYPE_NAMES.length + i]!), 3) })),
+  top_n: TOP_N,
   categories: ARCHETYPE_NAMES.map((a, i) => ({ name: a, n: fit.archetype_counts[a] ?? 0, mult: round(Math.exp(fit.beta[3 + i]!), 3) })),
   assumptions: ASSUMPTIONS,
 };
@@ -173,7 +182,8 @@ const page = {
     fam: c.family,
     bx: c.v.band_x,
     sib: siblings.get(c.p.slug) ?? null,
-    dr: c.v.drivers.map((d) => [d.label, d.mult, d.why]),
+    dr: c.v.drivers.map((d) => [d.label, d.mult, d.why, d.fitted ? 1 : 0]),
+    rs: [stability[i]!.top, stability[i]!.p10, stability[i]!.p90],
     pe: peersOf(c.p, fit).map((q) => [q.name, q.category, q.tvl_usd, q.mcap_usd, q.ratio]),
     pl: {
       chain: c.plan.chain,

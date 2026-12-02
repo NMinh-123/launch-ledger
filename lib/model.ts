@@ -5,8 +5,9 @@
 // 2. fitMarketMultiple: what the market pays per $ of TVL, learned from the protocols whose token trades:
 //    a Huber/ridge regression of ln(mcap / TVL) on size, time on record and a shrunk category effect,
 //    each comparable re-predicted with itself held out to measure the error.
-// 3. impliedValue: the same equation for each pre-token protocol x 7-day momentum x stated haircuts,
-//    with a per-row 80% band.
+//    Pass-through and stablecoin-issuer haircuts are fitted there too, as shrunk indicators.
+// 3. impliedValue: the same equation for each pre-token protocol x 7-day momentum x the haircuts no
+//    comparable can measure (stated), with a per-row 80% band.
 
 import { clamp, dot, fitRobust, median, precisionInverse, quantile, robustSigma, round } from './stats.ts';
 
@@ -41,6 +42,10 @@ export const ASSUMPTIONS = {
   growth_mult_floor: 0.8,
   growth_mult_cap: 1.25,
   size_prior_weight: 100,
+  age_prior_weight: 10,
+  /** Haircuts estimated from traded comparables (as ridge-shrunk indicators) rather than stated. */
+  fitted_marks: ['passthrough', 'dollar'],
+  mark_shrinkage: 3,
   category_shrinkage: 6,
   ratio_floor: 0.01,
   ratio_cap: 3,
@@ -48,8 +53,6 @@ export const ASSUMPTIONS = {
   fresh_haircut: 0.75,
   family_haircut: 0.35,
   own_dollar_haircut: 0.35,
-  dollar_issuer_haircut: 0.6,
-  passthrough_haircut: 0.7,
   passthrough_categories: ['Risk Curators', 'Onchain Capital Allocator'],
   band_z: 1.2816,
   assumption_sd: 0.35,
@@ -176,6 +179,8 @@ interface Features {
   lnAge: number;
   arch: string;
   ageKnown: boolean;
+  /** Haircut indicators, the same test for a traded comparable as for a pre-token row. */
+  marks: Record<string, number>;
 }
 
 export interface Centre {
@@ -196,16 +201,21 @@ function features(p: SnapshotProtocol, asOf: string, c: Centre): Features {
     lnAge: Math.log1p(years) - c.lnAge,
     arch: archetype(p.category),
     ageKnown: days !== null,
+    marks: {
+      passthrough: ASSUMPTIONS.passthrough_categories.includes(p.category ?? '') ? 1 : 0,
+      fresh: days !== null && days < ASSUMPTIONS.fresh_days ? 1 : 0,
+      dollar: dollarRole(p) !== null ? 1 : 0,
+    },
   };
 }
 
 function designRow(f: Features): number[] {
-  return [1, f.lnT, f.lnAge, ...ARCHETYPE_NAMES.map((a) => (f.arch === a ? 1 : 0))];
+  return [1, f.lnT, f.lnAge, ...ARCHETYPE_NAMES.map((a) => (f.arch === a ? 1 : 0)), ...ASSUMPTIONS.fitted_marks.map((k) => f.marks[k]!)];
 }
 
 /** Ridge penalties: the intercept is free, size is pulled toward proportional (elasticity 1), categories toward the mean. */
 function penalties(): number[] {
-  return [0, ASSUMPTIONS.size_prior_weight, 0.5, ...ARCHETYPE_NAMES.map(() => ASSUMPTIONS.category_shrinkage)];
+  return [0, ASSUMPTIONS.size_prior_weight, ASSUMPTIONS.age_prior_weight, ...ARCHETYPE_NAMES.map(() => ASSUMPTIONS.category_shrinkage), ...ASSUMPTIONS.fitted_marks.map(() => ASSUMPTIONS.mark_shrinkage)];
 }
 
 export interface Comparable {
@@ -235,8 +245,18 @@ export interface ModelFit {
   loo_coverage: number;
   archetype_counts: Record<string, number>;
   comparables: Comparable[];
-  /** Raw evidence for the age term: comparables' median mcap/TVL by listing age (undated = oldest). */
-  age_evidence: Array<{ bucket: string; n: number; median_ratio: number }>;
+  /** Age coefficient's standard error, and the held-out median miss (x) without the age term. */
+  age_se: number;
+  loo_without_age: number;
+  /** Traded comparables listed under fresh_days: too few to fit the fresh-TVL haircut. */
+  fresh_comparables: number;
+  /** Comparables carrying each fitted haircut mark. */
+  mark_counts: Record<string, number>;
+}
+
+/** Refit without each comparable in turn and return how far the fit misses it (log units). */
+function heldOutMisses(X: number[][], y: number[], pen: number[]): number[] {
+  return y.map((yi, i) => yi - dot(X[i]!, fitRobust(X.filter((_, j) => j !== i), y.filter((_, j) => j !== i), pen, 15).beta));
 }
 
 /** Learn the market's price of TVL from the protocols whose token trades, with a held-out error check. */
@@ -275,14 +295,9 @@ export function fitMarketMultiple(snapshot: Snapshot): ModelFit {
   const pen = penalties();
   const fit = fitRobust(X, y, pen);
 
-  // Held-out check: refit without each comparable and predict it.
-  const held: number[] = [];
-  for (let i = 0; i < comps.length; i++) {
-    const Xi = X.filter((_, j) => j !== i);
-    const yi = y.filter((_, j) => j !== i);
-    const b = fitRobust(Xi, yi, pen, 15).beta;
-    held.push(y[i]! - dot(X[i]!, b));
-  }
+  const held = heldOutMisses(X, y, pen);
+  // The age term's own test: the same held-out check with the age column dropped.
+  const noAge = heldOutMisses(X.map((r) => r.filter((_, j) => j !== 2)), y, pen.filter((_, j) => j !== 2));
   const sigma = robustSigma(held);
   const z = ASSUMPTIONS.band_z;
   const coverage = held.filter((r) => Math.abs(r) <= z * sigma).length / held.length;
@@ -319,10 +334,10 @@ export function fitMarketMultiple(snapshot: Snapshot): ModelFit {
     loo_coverage: round(coverage, 4),
     archetype_counts: counts,
     comparables,
-    age_evidence: ([['under 1y', 0, 365], ['1-3y', 365, 1095], ['3y+ or undated', 1095, 1e9]] as const).map(([bucket, lo, hi]) => {
-      const r = comparables.filter((c) => (c.age_days ?? 1e8) >= lo && (c.age_days ?? 1e8) < hi).map((c) => c.ratio);
-      return { bucket, n: r.length, median_ratio: round(median(r), 3) };
-    }),
+    age_se: round(sigma * Math.sqrt(precisionInverse(X, fit.weights, pen)[2]![2]!), 3),
+    loo_without_age: round(Math.exp(median(noAge.map(Math.abs))), 3),
+    fresh_comparables: F.filter((f) => f.marks.fresh === 1).length,
+    mark_counts: Object.fromEntries(ASSUMPTIONS.fitted_marks.map((k) => [k, F.filter((f) => f.marks[k] === 1).length])),
   };
 }
 
@@ -334,7 +349,7 @@ export interface Valuation {
   ratio: number;
   base_ratio: number;
   /** Multiplicative drivers, in display order; their product with TVL x base_ratio is the implied value. */
-  drivers: Array<{ key: string; label: string; mult: number; why: string }>;
+  drivers: Array<{ key: string; label: string; mult: number; why: string; fitted: boolean }>;
   flags: string[];
   age_days: number | null;
   growth_rel_pct: number;
@@ -349,40 +364,44 @@ export function impliedValue(p: SnapshotProtocol, fit: ModelFit, asOf: string, f
   const archIdx = 3 + ARCHETYPE_NAMES.indexOf(f.arch);
   const growthMult = clamp(1 + A.growth_persistence * f.g, A.growth_mult_floor, A.growth_mult_cap);
   const days = ageDays(asOf, p.listed_at);
+  const k = (m: string): number => 3 + ARCHETYPE_NAMES.length + A.fitted_marks.indexOf(m);
+  const n = (m: string): number => fit.mark_counts[m] ?? 0;
+  // Fitted drivers come from the regression; their product with the base multiple is exp(x.b).
   const drivers: Valuation['drivers'] = [
-    { key: 'size', label: 'Size', mult: Math.exp(b[1]! * f.lnT), why: `TVL is ${fmtX(Math.exp(f.lnT))} the comparables' median` },
-    { key: 'age', label: 'Time with no token', mult: Math.exp(b[2]! * f.lnAge), why: days === null ? `no listing date on record: ${fit.centre.unkYears} years assumed (undated records are DefiLlama's oldest)` : `${days} days on record with no token` },
-    { key: 'category', label: 'Category', mult: Math.exp(b[archIdx]!), why: `${f.arch}, from ${fit.archetype_counts[f.arch] ?? 0} trading comparables, shrunk to the mean` },
+    { key: 'size', label: 'Size', mult: Math.exp(b[1]! * f.lnT), why: `TVL is ${fmtX(Math.exp(f.lnT))} the comparables' median`, fitted: true },
+    { key: 'age', label: 'Time with no token', mult: Math.exp(b[2]! * f.lnAge), why: days === null ? `undated: ${fit.centre.unkYears} years imputed (undated records are DefiLlama's oldest)` : `${days} days on record with no token`, fitted: true },
+    { key: 'category', label: 'Category', mult: Math.exp(b[archIdx]!), why: `${f.arch}, fitted from n=${fit.archetype_counts[f.arch] ?? 0}, shrunk to the mean`, fitted: true },
   ];
-  drivers.push({ key: 'growth', label: '7-day momentum', mult: growthMult, why: `${signed(f.g * 100)} pts vs the market's ${signed(fit.centre.marketG)}% week; half of it assumed to persist` });
   const flags: string[] = [];
-  if (days !== null && days < A.fresh_days) {
-    drivers.push({ key: 'fresh', label: 'Fresh TVL', mult: A.fresh_haircut, why: `on record under ${A.fresh_days} days: TVL not yet proven sticky` });
-    flags.push('fresh');
-  }
-  if (A.passthrough_categories.includes(p.category ?? '')) {
-    drivers.push({ key: 'passthrough', label: 'Pass-through TVL', mult: A.passthrough_haircut, why: 'curated deposits are also counted at the markets they are lent into; the curator keeps a fee, not the yield' });
+  if (f.marks.passthrough) {
+    drivers.push({ key: 'passthrough', label: 'Pass-through TVL', mult: Math.exp(b[k('passthrough')]!), why: `fitted from n=${n('passthrough')} traded curators/allocators, shrunk toward x1: curated deposits are counted again where they are lent`, fitted: true });
     flags.push('pass-through');
-  }
-  if (family !== null) {
-    drivers.push({ key: 'family', label: 'Shares a brand', mult: A.family_haircut, why: family.startsWith('the ') ? `named after the chain it runs on: value may accrue to ${family}` : `shares its name with ${family}, which records a token: value may accrue to that token` });
-    flags.push('family');
   }
   const dollar = dollarRole(p);
   if (dollar !== null) {
-    const own = dollar === 'own';
-    drivers.push({ key: 'dollar', label: 'Dollar product', mult: own ? A.own_dollar_haircut : A.dollar_issuer_haircut, why: own ? 'the name is a stablecoin ticker: the product already trades as a dollar token, and a separate token is not implied' : 'issues or wraps a stablecoin: part of the value is captured by a dollar token that already trades' });
-    flags.push(own ? 'own-dollar' : 'dollar');
+    drivers.push({ key: 'dollar', label: 'Dollar issuer', mult: Math.exp(b[k('dollar')]!), why: `fitted from n=${n('dollar')} traded stablecoin issuers, shrunk toward x1`, fitted: true });
+    flags.push(dollar === 'own' ? 'own-dollar' : 'dollar');
   }
+  // Stated adjustments: no traded comparable can measure them (see the method page).
+  drivers.push({ key: 'growth', label: '7-day momentum', mult: growthMult, why: `${signed(f.g * 100)} pts vs the market's ${signed(fit.centre.marketG)}% week; half assumed to persist (stated)`, fitted: false });
+  if (f.marks.fresh) {
+    drivers.push({ key: 'fresh', label: 'Fresh TVL', mult: A.fresh_haircut, why: `under ${A.fresh_days} days on record; stated: only ${fit.fresh_comparables} traded listing is that young`, fitted: false });
+    flags.push('fresh');
+  }
+  if (family !== null) {
+    drivers.push({ key: 'family', label: 'Shares a brand', mult: A.family_haircut, why: `${family.startsWith('the ') ? `named after its chain: value may accrue to ${family}` : `shares its name with ${family}: value may accrue to that token`} (stated)`, fitted: false });
+    flags.push('family');
+  }
+  if (dollar === 'own') drivers.push({ key: 'own', label: 'Own stablecoin', mult: A.own_dollar_haircut, why: 'the name is a stablecoin ticker: the product already trades as a dollar token (stated)', fitted: false });
   if (days === null) flags.push('age-unknown');
-  let ratio = Math.exp(dot(x, b));
-  for (const d of drivers.slice(3)) ratio *= d.mult;
+  let ratio = Math.exp(b[0]!);
+  for (const d of drivers) ratio *= d.mult;
   ratio = clamp(ratio, A.ratio_floor, A.ratio_cap);
   const implied = Math.max(1, Math.round(p.tvl_usd * ratio));
   // Per-row band: the held-out spread, widened by the row's leverage (distance from the comparables) and
   // by each stated assumption it leans on, since a haircut is a judgement no comparable has tested.
   const h = dot(x, fit.V.map((row) => dot(row, x)));
-  const judged = drivers.length - 4 + (days === null ? 1 : 0);
+  const judged = drivers.filter((d) => !d.fitted && d.key !== 'growth').length + (days === null ? 1 : 0);
   const sd = Math.sqrt(fit.sigma ** 2 * (1 + h) + judged * A.assumption_sd ** 2);
   const spread = Math.exp(A.band_z * sd);
   return {
@@ -429,4 +448,3 @@ export function peersOf(p: SnapshotProtocol, fit: ModelFit, k = 4): Array<{ name
     .map((c) => ({ name: c.name, category: c.category, tvl_usd: c.tvl_usd, mcap_usd: c.mcap_usd, ratio: c.ratio }));
 }
 
-export { quantile };

@@ -108,3 +108,37 @@ export function round(x: number, digits = 4): number {
 export function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
 }
+
+/** A seeded PRNG (mulberry32): the same seed gives the same stream, so simulations stay byte-identical. */
+export function prng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Rank stability: redraw every row's log value from its own band (independent normal errors, which
+ * overstates churn where model errors are shared) and count where each row lands.
+ * Returns, per row, the share of draws in the top `topN` and its 10th/90th-percentile rank.
+ */
+export function rankStability(logValues: number[], sds: number[], topN: number, draws = 1000, seed = 20261114): Array<{ top: number; p10: number; p90: number }> {
+  const n = logValues.length;
+  const rand = prng(seed);
+  const ranks: number[][] = logValues.map(() => []);
+  const topHits = new Array<number>(n).fill(0);
+  const idx = logValues.map((_, i) => i);
+  for (let d = 0; d < draws; d++) {
+    const v = logValues.map((lv, i) => {
+      const u1 = Math.max(rand(), 1e-12);
+      const u2 = rand();
+      return lv + sds[i]! * Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    });
+    idx.sort((a, b) => v[b]! - v[a]! || a - b);
+    idx.forEach((row, r) => { ranks[row]!.push(r + 1); if (r < topN) topHits[row]!++; });
+  }
+  return ranks.map((rs, i) => ({ top: round(topHits[i]! / draws, 3), p10: Math.round(quantile(rs, 0.1)), p90: Math.round(quantile(rs, 0.9)) }));
+}
